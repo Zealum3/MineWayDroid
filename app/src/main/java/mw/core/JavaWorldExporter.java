@@ -44,8 +44,15 @@ public final class JavaWorldExporter {
         int cx = (sel.x1 + sel.x2) / 2 + sh[0], cz = (sel.z1 + sel.z2) / 2 + sh[1];
         int sy = Exporter.spawnY(w, sel, (sel.x1 + sel.x2) / 2, (sel.z1 + sel.z2) / 2);
         zip.putNextEntry(new ZipEntry(root + "level.dat"));
-        zip.write(Nbt.gzip(Nbt.write(levelDat(o.safeName(), dataVersion, cx, sy, cz, w.dimDir.isEmpty()), "", false)));
+        zip.write(Nbt.gzip(Nbt.write(levelDat(o.safeName(), dataVersion, cx, sy, cz, !w.newLayout), "", false)));
         zip.closeEntry();
+        if (w.newLayout) {   // 26.1+: world generator settings live in a data file
+            Nbt.Compound g = genSettings();
+            g.remove("generate_features"); g.bool("generate_structures", false);
+            zip.putNextEntry(new ZipEntry(root + "data/minecraft/world_gen_settings.dat"));
+            zip.write(Nbt.gzip(Nbt.write(new Nbt.Compound().set("data", g).set("DataVersion", dataVersion), "", false)));
+            zip.closeEntry();
+        }
         zip.finish();
     }
 
@@ -126,7 +133,7 @@ public final class JavaWorldExporter {
         return root;
     }
 
-    static Nbt.Compound levelDat(String name, int dataVersion, int sx, int sy, int sz, boolean overworld) {
+    static Nbt.Compound genSettings() {
         Nbt.Compound flat = new Nbt.Compound().set("biome", "minecraft:the_void").bool("features", false).bool("lakes", false)
             .set("layers", new Nbt.NList(Collections.singletonList(new Nbt.Compound().set("block", "minecraft:air").set("height", 1))))
             .set("structure_overrides", new Nbt.NList());
@@ -139,16 +146,19 @@ public final class JavaWorldExporter {
         dims.set("minecraft:the_end", new Nbt.Compound().set("type", "minecraft:the_end")
             .set("generator", new Nbt.Compound().set("type", "minecraft:noise").set("settings", "minecraft:end")
                 .set("biome_source", new Nbt.Compound().set("type", "minecraft:the_end"))));
-        Nbt.Compound wgs = new Nbt.Compound().set("seed", 0L).bool("generate_features", false).bool("bonus_chest", false)
+        return new Nbt.Compound().set("seed", 0L).bool("generate_features", false).bool("bonus_chest", false)
             .set("dimensions", dims);
+    }
+
+    static Nbt.Compound levelDat(String name, int dataVersion, int sx, int sy, int sz, boolean withGenSettings) {
         Nbt.Compound d = new Nbt.Compound();
         d.set("version", 19133).set("DataVersion", dataVersion).set("LevelName", name)
          .set("SpawnX", sx).set("SpawnY", sy).set("SpawnZ", sz).set("GameType", 1)
          .bool("allowCommands", true).bool("hardcore", false).set("Difficulty", (byte) 0).bool("initialized", true)
          .bool("raining", false).bool("thundering", false).set("Time", 0L).set("DayTime", 6000L)
          .set("LastPlayed", System.currentTimeMillis()).bool("WasModded", false)
-         .set("Version", new Nbt.Compound().set("Id", dataVersion).set("Name", "Mineways Android").bool("Snapshot", false))
-         .set("WorldGenSettings", wgs);
+         .set("Version", new Nbt.Compound().set("Id", dataVersion).set("Name", "Mineways Android").bool("Snapshot", false));
+        if (withGenSettings) d.set("WorldGenSettings", genSettings());
         return new Nbt.Compound().set("Data", d);
     }
 }

@@ -167,6 +167,18 @@ public class SelfTest {
         int[] b = w.chunkBounds();
         check(b != null && b[0] == 0 && b[1] == 0 && b[2] == 32 && b[3] == 3, "chunk bounds " + Arrays.toString(b));
         check("Synthetic".equals(w.levelName()), "level name");
+        // Minecraft 26.1 layout: dimensions/minecraft/overworld/region
+        File d26 = new File("/tmp/mw_world26");
+        new File(d26, "dimensions/minecraft/overworld").mkdirs();
+        Files.copy(new File(dir, "region/r.0.0.mca").toPath(), new File(d26, "dimensions/minecraft/overworld/region/r.0.0.mca").toPath(), StandardCopyOption.REPLACE_EXISTING);
+        Files.copy(new File(dir, "level.dat").toPath(), new File(d26, "level.dat").toPath(), StandardCopyOption.REPLACE_EXISTING);
+        JavaWorld w26 = new JavaWorld(new FileWorldSource(d26), 0);
+        int[] b26 = w26.chunkBounds();
+        check(w26.newLayout && b26 != null && w26.chunk(1, 1) != null, "26.1 layout dimensions/minecraft/overworld/region detected");
+        ByteArrayOutputStream bo26 = new ByteArrayOutputStream();
+        Exporter.run(w26, new Selection(10, 40, 10, 50, 80, 50), Format.JAVA_WORLD, new ExportOptions(), bo26, null);
+        check(unzip(bo26.toByteArray()).containsKey("Export/dimensions/minecraft/overworld/region/r.0.0.mca")
+            && unzip(bo26.toByteArray()).containsKey("Export/data/minecraft/world_gen_settings.dat"), "26.1 export keeps new layout");
 
         // legacy (1.14 straddling) chunk
         ChunkData lc = w.chunk(32, 0);

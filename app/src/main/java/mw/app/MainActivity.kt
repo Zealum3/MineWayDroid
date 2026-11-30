@@ -267,7 +267,12 @@ class MainActivity : Activity(), MapView.Listener {
                 if (!src.exists("level.dat")) throw Exception("В выбранной папке нет level.dat. Выберите папку самого мира, а не папку saves.")
                 w = JavaWorld(src, dimension)
                 b = w.chunkBounds()
-                if (b == null) throw Exception("В этом измерении нет сгенерированных чанков (папка ${w.regionDir}).")
+                if (b == null) {
+                    val names = try { src.list("").sorted() } catch (e: Exception) { emptyList<String>() }
+                    val hint = if (names.contains("db")) "Это мир Bedrock (папка db): чтение Bedrock пока не поддерживается."
+                    else "В этом измерении нет сгенерированных чанков."
+                    throw Exception(hint + "\n\nИскал в: " + w.regionDir + "\nВ папке мира: " + names.take(30).joinToString(", "))
+                }
             } catch (e: Throwable) { err = e.message ?: e.toString() }
             val name = try { w?.levelName() ?: "World" } catch (e: Exception) { "World" }
             runOnUiThread {

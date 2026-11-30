@@ -17,7 +17,7 @@ public final class BedrockWorldExporter {
 
     public static void export(JavaWorld w, Selection sel, ExportOptions o, OutputStream out, Progress p) throws IOException {
         int[] sh = Exporter.shift(sel, o);
-        int dim = w.dimDir.isEmpty() ? 0 : w.dimDir.equals("DIM-1") ? 1 : 2;
+        int dim = w.dimension == JavaWorld.OVERWORLD ? 0 : w.dimension == JavaWorld.NETHER ? 1 : 2;
         int biome = dim == 0 ? 1 : dim == 1 ? 8 : 9;
         ZipOutputStream zip = new ZipOutputStream(out);
         zip.putNextEntry(new ZipEntry("db/000003.log"));

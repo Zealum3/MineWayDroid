@@ -9,7 +9,9 @@ import java.util.regex.*;
 public final class JavaWorld implements AutoCloseable {
     public final WorldSource src;
     public final String regionDir;
-    public final String dimDir;
+    public final String dimDir;          // folder holding region/ ("" = world root)
+    public final int dimension;
+    public final boolean newLayout;      // Minecraft 26.1+: dimensions/minecraft/<dim>/region
     private final Map<Long, Anvil.Region> regions = new LinkedHashMap<Long, Anvil.Region>(16, 0.75f, true) {
         @Override protected boolean removeEldestEntry(Map.Entry<Long, Anvil.Region> e) {
             if (size() > 12) { try { e.getValue().close(); } catch (IOException ignored) {} return true; }
@@ -27,7 +29,13 @@ public final class JavaWorld implements AutoCloseable {
 
     public JavaWorld(WorldSource src, int dimension) {
         this.src = src;
-        dimDir = dimension == NETHER ? "DIM-1" : dimension == END ? "DIM1" : "";
+        this.dimension = dimension;
+        String nd = dimension == NETHER ? "the_nether" : dimension == END ? "the_end" : "overworld";
+        String modern = "dimensions/minecraft/" + nd;
+        boolean nl = false;
+        try { nl = src.exists(modern + "/region"); } catch (IOException ignored) {}
+        newLayout = nl;
+        dimDir = nl ? modern : dimension == NETHER ? "DIM-1" : dimension == END ? "DIM1" : "";
         regionDir = dimDir.isEmpty() ? "region" : dimDir + "/region";
     }
 
