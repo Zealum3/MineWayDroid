@@ -5,18 +5,20 @@ import android.app.AlertDialog
 import android.app.ProgressDialog
 import android.content.Intent
 import android.graphics.Color
+import android.graphics.drawable.Drawable
 import android.net.Uri
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.provider.DocumentsContract
+import android.text.InputType
 import android.view.Gravity
 import android.view.View
-import android.view.ViewGroup
 import android.widget.Button
 import android.widget.CheckBox
 import android.widget.EditText
 import android.widget.FrameLayout
+import android.widget.HorizontalScrollView
 import android.widget.LinearLayout
 import android.widget.RadioButton
 import android.widget.RadioGroup
@@ -24,6 +26,7 @@ import android.widget.ScrollView
 import android.widget.SeekBar
 import android.widget.TextView
 import android.widget.Toast
+import mw.core.AutoDepth
 import mw.core.ExportOptions
 import mw.core.Exporter
 import mw.core.FileWorldSource
@@ -32,16 +35,19 @@ import mw.core.JavaWorld
 import mw.core.Progress
 import mw.core.Selection
 import mw.core.SelectionGrid
+import mw.core.TextureSet
 import mw.core.WorldSource
 import java.io.BufferedOutputStream
 import java.io.File
 import java.io.FileOutputStream
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.zip.ZipInputStream
 
 class MainActivity : Activity(), MapView.Listener {
     private val REQ_TREE = 1
     private val REQ_ZIP = 2
     private val REQ_SAVE = 3
+    private val REQ_TEX = 4
 
     private lateinit var map: MapView
     private lateinit var info: TextView
@@ -49,13 +55,17 @@ class MainActivity : Activity(), MapView.Listener {
     private lateinit var bottomLabel: TextView
     private lateinit var topSeek: SeekBar
     private lateinit var bottomSeek: SeekBar
-    private lateinit var modeBtn: Button
+    private lateinit var moveBtn: Button
+    private lateinit var selectBtn: Button
+    private lateinit var autoCheck: CheckBox
     private val ui = Handler(Looper.getMainLooper())
 
     private var world: JavaWorld? = null
     private var source: WorldSource? = null
     private var worldName = "World"
     private var dimension = JavaWorld.OVERWORLD
+    private var textures: TextureSet? = null
+    private var pendingGoto: JavaWorld.Loc? = null
 
     private var pendingFormat: Format = Format.JAVA_WORLD
     private var pendingOptions = ExportOptions()
@@ -65,6 +75,7 @@ class MainActivity : Activity(), MapView.Listener {
     private val bottomY get() = bottomSeek.progress - 64
 
     private fun dp(v: Int) = (v * resources.displayMetrics.density).toInt()
+    private fun icon(id: Int): Drawable = resources.getDrawable(id, theme)
 
     // ------------------------------------------------------------------ UI
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -79,11 +90,16 @@ class MainActivity : Activity(), MapView.Listener {
 
         val top = LinearLayout(this)
         top.orientation = LinearLayout.HORIZONTAL
-        top.setPadding(dp(8), dp(8), dp(8), dp(8))
-        top.addView(flat("Открыть мир") { openWorldDialog() })
-        top.addView(flat("Измерение") { dimensionDialog() })
-        top.addView(flat("К миру") { fitWorld() })
-        root.addView(top, FrameLayout.LayoutParams(-2, -2, Gravity.TOP or Gravity.START))
+        top.setPadding(dp(6), dp(6), dp(6), dp(6))
+        top.addView(iconButton("Мир", R.drawable.ic_folder) { openWorldDialog() })
+        top.addView(iconButton("Измерение", R.drawable.ic_layers) { dimensionDialog() })
+        top.addView(iconButton("Весь мир", R.drawable.ic_fit) { fitWorld() })
+        top.addView(iconButton("Перейти", R.drawable.ic_target) { gotoDialog() })
+        top.addView(iconButton("Текстуры", R.drawable.ic_texture) { textureDialog() })
+        val scroll = HorizontalScrollView(this)
+        scroll.isHorizontalScrollBarEnabled = false
+        scroll.addView(top)
+        root.addView(scroll, FrameLayout.LayoutParams(-1, -2, Gravity.TOP))
 
         val panel = LinearLayout(this)
         panel.orientation = LinearLayout.VERTICAL
@@ -92,8 +108,13 @@ class MainActivity : Activity(), MapView.Listener {
 
         info = TextView(this)
         info.setTextColor(Color.WHITE); info.textSize = 14f
-        info.text = "Откройте мир Java (папка или ZIP)"
         panel.addView(info)
+
+        autoCheck = CheckBox(this)
+        autoCheck.text = "Авто-высота (низ = самая низкая поверхность, как в Mineways)"
+        autoCheck.setTextColor(0xFFCCCCCC.toInt()); autoCheck.textSize = 12f
+        autoCheck.isChecked = true
+        panel.addView(autoCheck)
 
         topLabel = label(); bottomLabel = label()
         topSeek = seek(383) { topChanged() }
@@ -101,25 +122,40 @@ class MainActivity : Activity(), MapView.Listener {
         panel.addView(topLabel); panel.addView(topSeek)
         panel.addView(bottomLabel); panel.addView(bottomSeek)
 
-        val row = LinearLayout(this)
-        row.orientation = LinearLayout.HORIZONTAL
-        modeBtn = Button(this)
-        modeBtn.setOnClickListener { toggleMode() }
-        row.addView(modeBtn, LinearLayout.LayoutParams(0, -2, 1.4f))
-        row.addView(Button(this).apply { text = "Сброс"; setOnClickListener { map.clearSelection() } }, LinearLayout.LayoutParams(0, -2, 1f))
-        row.addView(Button(this).apply { text = "Экспорт"; setOnClickListener { exportDialog() } }, LinearLayout.LayoutParams(0, -2, 1.2f))
-        panel.addView(row)
+        val row1 = LinearLayout(this)
+        row1.orientation = LinearLayout.HORIZONTAL
+        moveBtn = iconButton("Перемещение", R.drawable.ic_move) { setMode(MapView.Mode.NAVIGATE) }
+        selectBtn = iconButton("Выделение", R.drawable.ic_select) { setMode(MapView.Mode.SELECT) }
+        row1.addView(moveBtn, LinearLayout.LayoutParams(0, -2, 1f))
+        row1.addView(selectBtn, LinearLayout.LayoutParams(0, -2, 1f))
+        panel.addView(row1)
+
+        val row2 = LinearLayout(this)
+        row2.orientation = LinearLayout.HORIZONTAL
+        row2.addView(iconButton("Сброс", R.drawable.ic_clear) { map.clearSelection() }, LinearLayout.LayoutParams(0, -2, 1f))
+        row2.addView(iconButton("Экспорт", R.drawable.ic_export) { exportDialog() }, LinearLayout.LayoutParams(0, -2, 1f))
+        panel.addView(row2)
         root.addView(panel, FrameLayout.LayoutParams(-1, -2, Gravity.BOTTOM))
 
         setContentView(root)
-        applyMode()
+        setMode(MapView.Mode.NAVIGATE)
         updateLabels()
+        updateInfo()
+        restoreTextures()
     }
 
-    private fun flat(t: String, click: () -> Unit): Button {
+    private fun iconButton(text: String, iconRes: Int, click: () -> Unit): Button {
         val b = Button(this)
-        b.text = t; b.isAllCaps = false
+        b.text = text; b.isAllCaps = false; b.textSize = 11f
+        b.setTextColor(Color.WHITE)
+        b.minWidth = 0; b.minimumWidth = 0
+        b.setPadding(dp(8), dp(6), dp(8), dp(6))
+        b.setBackgroundColor(0xFF37474F.toInt())
+        b.setCompoundDrawablesWithIntrinsicBounds(null, icon(iconRes), null, null)
         b.setOnClickListener { click() }
+        val lp = LinearLayout.LayoutParams(-2, -2)
+        lp.setMargins(dp(3), dp(3), dp(3), dp(3))
+        b.layoutParams = lp
         return b
     }
 
@@ -156,16 +192,28 @@ class MainActivity : Activity(), MapView.Listener {
         bottomLabel.text = "Низ Y: $bottomY  (низ выделения)"
     }
 
-    private fun toggleMode() {
-        map.mode = if (map.mode == MapView.Mode.NAVIGATE) MapView.Mode.SELECT else MapView.Mode.NAVIGATE
-        applyMode()
-    }
-
-    private fun applyMode() {
-        modeBtn.text = if (map.mode == MapView.Mode.SELECT) "Режим: выделение" else "Режим: перемещение"
+    private fun setMode(m: MapView.Mode) {
+        map.mode = m
+        val on = 0xFF1E88E5.toInt(); val off = 0xFF37474F.toInt()
+        moveBtn.setBackgroundColor(if (m == MapView.Mode.NAVIGATE) on else off)
+        selectBtn.setBackgroundColor(if (m == MapView.Mode.SELECT) on else off)
     }
 
     override fun onSelectionChanged() { updateInfo() }
+
+    /** Mineways' automatic depth: bottom of the selection drops to the lowest visible surface in the area. */
+    override fun onSelectionFinished() {
+        val w = world ?: return
+        val s = map.selection ?: return
+        if (!autoCheck.isChecked) return
+        val yMax = topY
+        Thread {
+            val y = AutoDepth.minSurfaceHeight(w, s[0], s[1], s[2], s[3], yMax)
+            if (y != AutoDepth.NONE) runOnUiThread {
+                bottomSeek.progress = (y + 64).coerceIn(0, topSeek.progress)
+            }
+        }.start()
+    }
 
     private fun currentSelection(): Selection? {
         val s = map.selection ?: return null
@@ -177,7 +225,7 @@ class MainActivity : Activity(), MapView.Listener {
         val sel = currentSelection()
         if (sel == null) {
             info.text = if (world == null) "Откройте мир Java (папка или ZIP)"
-            else "«$worldName»: включите режим выделения и обведите область на карте (касание = один чанк)"
+            else "«$worldName»: нажмите «Выделение» и обведите область (касание = один чанк)"
         } else {
             info.text = "Выделено ${sel.sizeX()}×${sel.sizeY()}×${sel.sizeZ()} = ${"%,d".format(sel.volume())} блоков, чанков: ${sel.chunkCount()}\n" +
                 "X ${sel.x1}…${sel.x2}   Z ${sel.z1}…${sel.z2}"
@@ -214,10 +262,16 @@ class MainActivity : Activity(), MapView.Listener {
         when (requestCode) {
             REQ_TREE -> {
                 try { contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION) } catch (e: Exception) {}
+                dimension = JavaWorld.OVERWORLD
                 loadWorld(SafWorldSource(this, uri))
             }
             REQ_ZIP -> importZip(uri)
             REQ_SAVE -> runExport(uri)
+            REQ_TEX -> {
+                try { contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION) } catch (e: Exception) {}
+                getSharedPreferences("mw", MODE_PRIVATE).edit().putString("tex_uri", uri.toString()).apply()
+                loadTextures(uri, true)
+            }
         }
     }
 
@@ -238,7 +292,8 @@ class MainActivity : Activity(), MapView.Listener {
                             val n = e.name.replace('\\', '/')
                             val isLevel = n == "level.dat" || n.endsWith("/level.dat")
                             val isRegion = n.endsWith(".mca") && (n.contains("/region/") || n.startsWith("region/"))
-                            if (e.isDirectory || !(isLevel || isRegion) || n.contains("..")) continue
+                            val isPlayer = n.endsWith(".dat") && (n.contains("playerdata/") || n.contains("players/data/"))
+                            if (e.isDirectory || !(isLevel || isRegion || isPlayer) || n.contains("..")) continue
                             val f = File(base, n)
                             f.parentFile?.mkdirs()
                             FileOutputStream(f).use { zin.copyTo(it) }
@@ -251,7 +306,7 @@ class MainActivity : Activity(), MapView.Listener {
             } catch (e: Throwable) { err = e.message ?: e.toString() }
             runOnUiThread {
                 dlg.dismiss()
-                if (err != null) error(err!!) else loadWorld(FileWorldSource(rootDir!!))
+                if (err != null) error(err!!) else { dimension = JavaWorld.OVERWORLD; loadWorld(FileWorldSource(rootDir!!)) }
             }
         }.start()
     }
@@ -263,6 +318,8 @@ class MainActivity : Activity(), MapView.Listener {
             var err: String? = null
             var w: JavaWorld? = null
             var b: IntArray? = null
+            var player: JavaWorld.Loc? = null
+            var spawn: JavaWorld.Loc? = null
             try {
                 if (!src.exists("level.dat")) throw Exception("В выбранной папке нет level.dat. Выберите папку самого мира, а не папку saves.")
                 w = JavaWorld(src, dimension)
@@ -273,17 +330,28 @@ class MainActivity : Activity(), MapView.Listener {
                     else "В этом измерении нет сгенерированных чанков."
                     throw Exception(hint + "\n\nИскал в: " + w.regionDir + "\nВ папке мира: " + names.take(30).joinToString(", "))
                 }
+                player = w.player(); spawn = w.spawn()
             } catch (e: Throwable) { err = e.message ?: e.toString() }
             val name = try { w?.levelName() ?: "World" } catch (e: Exception) { "World" }
             runOnUiThread {
                 dlg.dismiss()
                 if (err != null) { error(err!!); return@runOnUiThread }
-                world?.close()
                 val bounds = b ?: return@runOnUiThread
+                world?.close()
                 world = w; source = src; worldName = name
                 map.setWorld(w)
                 map.viewYMax = topY
-                map.post { map.fitChunks(bounds[0], bounds[1], bounds[2], bounds[3]) }
+                val marks = ArrayList<DoubleArray>()
+                val sp = spawn
+                val pl = player
+                if (sp != null && sp.dim == dimension) marks.add(doubleArrayOf(sp.x, sp.z, 0xFFFFC107.toDouble()))
+                if (pl != null && pl.dim == dimension) marks.add(doubleArrayOf(pl.x, pl.z, 0xFFE53935.toDouble()))
+                map.markers = marks
+                val g = pendingGoto
+                pendingGoto = null
+                map.post {
+                    if (g != null) map.goTo(g.x, g.z, 6f) else map.fitChunks(bounds[0], bounds[1], bounds[2], bounds[3])
+                }
                 updateInfo()
             }
         }.start()
@@ -304,6 +372,91 @@ class MainActivity : Activity(), MapView.Listener {
             dimension = intArrayOf(JavaWorld.OVERWORLD, JavaWorld.NETHER, JavaWorld.END)[i]
             loadWorld(src)
         }.show()
+    }
+
+    // ------------------------------------------------------------------ teleport
+    private fun gotoDialog() {
+        val w = world ?: return toast("Сначала откройте мир")
+        AlertDialog.Builder(this).setTitle("Перейти")
+            .setItems(arrayOf("К игроку", "К точке спавна", "К координатам…")) { _, i ->
+                when (i) {
+                    0 -> gotoLoc(w, true)
+                    1 -> gotoLoc(w, false)
+                    else -> coordsDialog()
+                }
+            }.show()
+    }
+
+    private fun gotoLoc(w: JavaWorld, player: Boolean) {
+        Thread {
+            val l = if (player) w.player() else w.spawn()
+            runOnUiThread {
+                if (l == null) { toast(if (player) "Позиция игрока в этом мире не найдена" else "Точка спавна не найдена"); return@runOnUiThread }
+                if (l.dim != dimension) {
+                    val src = source ?: return@runOnUiThread
+                    dimension = l.dim
+                    pendingGoto = l
+                    toast("${l.label} находится в другом измерении — переключаюсь")
+                    loadWorld(src)
+                } else map.goTo(l.x, l.z, 6f)
+            }
+        }.start()
+    }
+
+    private fun coordsDialog() {
+        val col = LinearLayout(this)
+        col.orientation = LinearLayout.VERTICAL
+        col.setPadding(dp(20), dp(8), dp(20), 0)
+        val ex = EditText(this); ex.hint = "X"; ex.setText(map.centerX().toInt().toString())
+        val ez = EditText(this); ez.hint = "Z"; ez.setText(map.centerZ().toInt().toString())
+        for (e in arrayOf(ex, ez)) e.inputType = InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_FLAG_SIGNED
+        col.addView(ex); col.addView(ez)
+        AlertDialog.Builder(this).setTitle("Координаты").setView(col)
+            .setNegativeButton("Отмена", null)
+            .setPositiveButton("Перейти") { _, _ ->
+                val x = ex.text.toString().toDoubleOrNull()
+                val z = ez.text.toString().toDoubleOrNull()
+                if (x == null || z == null) toast("Введите числа") else map.goTo(x, z, 6f)
+            }.show()
+    }
+
+    // ------------------------------------------------------------------ textures
+    private fun textureDialog() {
+        val n = textures?.size() ?: 0
+        AlertDialog.Builder(this).setTitle("Текстуры для OBJ")
+            .setMessage(if (n > 0) "Загружено текстур блоков: $n" else "Выберите ресурспак (.zip) или клиент Minecraft (.jar): из него берутся текстуры блоков.")
+            .setPositiveButton("Выбрать файл…") { _, _ ->
+                val i = Intent(Intent.ACTION_OPEN_DOCUMENT)
+                i.addCategory(Intent.CATEGORY_OPENABLE)
+                i.type = "*/*"
+                startActivityForResult(i, REQ_TEX)
+            }
+            .setNeutralButton("Убрать") { _, _ ->
+                textures = null
+                getSharedPreferences("mw", MODE_PRIVATE).edit().remove("tex_uri").apply()
+            }
+            .setNegativeButton("Закрыть", null).show()
+    }
+
+    private fun restoreTextures() {
+        val s = getSharedPreferences("mw", MODE_PRIVATE).getString("tex_uri", null) ?: return
+        loadTextures(Uri.parse(s), false)
+    }
+
+    private fun loadTextures(uri: Uri, loud: Boolean) {
+        val dlg = if (loud) ProgressDialog(this) else null
+        dlg?.setMessage("Чтение текстур…"); dlg?.setCancelable(false); dlg?.show()
+        Thread {
+            var ts: TextureSet? = null
+            var err: String? = null
+            try { ts = contentResolver.openInputStream(uri)!!.use { TextureSet.fromZip(it.buffered()) } }
+            catch (e: Throwable) { err = e.message ?: e.toString() }
+            runOnUiThread {
+                dlg?.dismiss()
+                if (ts != null && ts.size() > 0) { textures = ts; if (loud) toast("Загружено текстур: ${ts.size()}") }
+                else if (loud) error(err ?: "В файле нет папки assets/minecraft/textures/block")
+            }
+        }.start()
     }
 
     // ------------------------------------------------------------------ export
@@ -330,9 +483,13 @@ class MainActivity : Activity(), MapView.Listener {
         val name = EditText(this)
         name.setText(worldName); name.hint = "Название"
         col.addView(name)
-        val shift = CheckBox(this); shift.text = "Сдвинуть область к координатам 0,0 (миры)"; shift.isChecked = true
-        val ents = CheckBox(this); ents.text = "Сундуки, таблички и т.п. (только Java)"; ents.isChecked = true
-        col.addView(shift); col.addView(ents)
+        val shift = CheckBox(this); shift.text = "Миры: сдвинуть область к координатам 0,0"; shift.isChecked = true
+        val ents = CheckBox(this); ents.text = "Java: сундуки, таблички и т.п."; ents.isChecked = true
+        val tex = CheckBox(this); tex.text = "OBJ: с текстурами" + if (textures == null) " (сначала загрузите текстуры)" else ""
+        tex.isEnabled = textures != null; tex.isChecked = textures != null
+        val floor = CheckBox(this); floor.text = "OBJ: опустить на пол Blender (мин. высота = 0)"; floor.isChecked = true
+        val center = CheckBox(this); center.text = "OBJ: центрировать по X/Z"; center.isChecked = false
+        for (c in arrayOf(shift, ents, tex, floor, center)) col.addView(c)
 
         AlertDialog.Builder(this).setTitle("Экспорт ${sel.sizeX()}×${sel.sizeY()}×${sel.sizeZ()}")
             .setView(ScrollView(this).apply { addView(col) })
@@ -351,6 +508,9 @@ class MainActivity : Activity(), MapView.Listener {
                     it.shiftToOrigin = shift.isChecked
                     it.blockEntities = ents.isChecked
                     it.dimension = dimension
+                    it.textures = if (tex.isChecked) textures else null
+                    it.objFloor = floor.isChecked
+                    it.objCenter = center.isChecked
                 }
                 val i = Intent(Intent.ACTION_CREATE_DOCUMENT)
                 i.addCategory(Intent.CATEGORY_OPENABLE)
@@ -365,7 +525,7 @@ class MainActivity : Activity(), MapView.Listener {
         val sel = pendingSel ?: return
         val fmt = pendingFormat
         val opts = pendingOptions
-        val cancelled = java.util.concurrent.atomic.AtomicBoolean(false)
+        val cancelled = AtomicBoolean(false)
 
         val bar = android.widget.ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal)
         bar.max = 100

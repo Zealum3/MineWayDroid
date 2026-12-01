@@ -29,6 +29,7 @@ class MapView(context: Context) : View(context) {
 
     interface Listener {
         fun onSelectionChanged()
+        fun onSelectionFinished() {}
     }
 
     var listener: Listener? = null
@@ -111,6 +112,19 @@ class MapView(context: Context) : View(context) {
 
     fun refresh() { gen++; invalidate() }
 
+    /** Markers drawn on the map: {blockX, blockZ, ARGB colour}. */
+    var markers: List<DoubleArray> = emptyList()
+        set(v) { field = v; invalidate() }
+
+    fun centerX(): Double = cx
+    fun centerZ(): Double = cz
+
+    fun goTo(blockX: Double, blockZ: Double, minZoom: Float) {
+        cx = blockX; cz = blockZ
+        if (scale < minZoom) scale = minZoom
+        invalidate()
+    }
+
     fun destroy() { exec.shutdownNow() }
 
     // ---------------------------------------------------------------- coordinates
@@ -166,6 +180,14 @@ class MapView(context: Context) : View(context) {
             val label = "${s[2] - s[0] + 1} × ${s[3] - s[1] + 1}"
             canvas.drawText(label, l + 6f * density, t - 6f * density, textPaint)
         }
+        for (m in markers) {
+            val mx = toScreenX(m[0]); val mz = toScreenY(m[1])
+            handlePaint.color = Color.WHITE
+            canvas.drawCircle(mx, mz, 8f * density, handlePaint)
+            handlePaint.color = m[2].toLong().toInt()
+            canvas.drawCircle(mx, mz, 5.5f * density, handlePaint)
+        }
+        handlePaint.color = Color.WHITE
         canvas.drawText("X ${cx.roundToInt()}  Z ${cz.roundToInt()}", 8f * density, height - 8f * density, textPaint)
     }
 
@@ -296,6 +318,7 @@ class MapView(context: Context) : View(context) {
                     val bz = Math.floorDiv(floor(toWorldZ(e.y)).toInt(), 16) * 16
                     setSelection(bx, bz, bx + 15, bz + 15)
                 }
+                if (!multi && (drag == Drag.RESIZE || (drag == Drag.NEW && selection != null))) listener?.onSelectionFinished()
                 drag = Drag.NONE; multi = false
                 performClick()
             }

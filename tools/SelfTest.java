@@ -310,7 +310,7 @@ public class SelfTest {
         List<int[]> fs = new ArrayList<>();
         for (String line : obj.split("\n")) {
             if (line.startsWith("v ")) { String[] t = line.split(" "); vs.add(new double[] {Double.parseDouble(t[1]), Double.parseDouble(t[2]), Double.parseDouble(t[3])}); }
-            if (line.startsWith("f ")) { String[] t = line.split(" "); fs.add(new int[] {Integer.parseInt(t[1]) - 1, Integer.parseInt(t[2]) - 1, Integer.parseInt(t[3]) - 1}); }
+            if (line.startsWith("f ")) { String[] t = line.split(" "); fs.add(new int[] {Integer.parseInt(t[1].split("/")[0]) - 1, Integer.parseInt(t[2].split("/")[0]) - 1, Integer.parseInt(t[3].split("/")[0]) - 1}); }
         }
         double[] ctr = {0.5, 0.5, -0.5};
         for (int[] f : fs) { double[] p0 = vs.get(f[0]), p1 = vs.get(f[1]), p2 = vs.get(f[2]);

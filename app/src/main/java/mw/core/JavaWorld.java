@@ -54,6 +54,78 @@ public final class JavaWorld implements AutoCloseable {
         catch (Exception e) { return "World"; }
     }
 
+    /** A position in the world (player or spawn). */
+    public static final class Loc {
+        public final double x, y, z; public final int dim; public final String label;
+        Loc(double x, double y, double z, int dim, String label) { this.x = x; this.y = y; this.z = z; this.dim = dim; this.label = label; }
+    }
+
+    private Nbt.Compound readGz(String path) throws IOException {
+        try (InputStream in = src.openStream(path)) {
+            java.io.ByteArrayOutputStream b = new java.io.ByteArrayOutputStream();
+            byte[] t = new byte[8192]; int n;
+            java.util.zip.GZIPInputStream g = new java.util.zip.GZIPInputStream(in);
+            while ((n = g.read(t)) > 0) b.write(t, 0, n);
+            return Nbt.read(b.toByteArray(), false);
+        }
+    }
+
+    private static int dimOf(Object o) {
+        if (o instanceof Number) return ((Number) o).intValue();
+        if (o instanceof String) { String d = (String) o; return d.contains("nether") ? NETHER : d.contains("end") ? END : OVERWORLD; }
+        return OVERWORLD;
+    }
+
+    private static String uuid(int[] a) {
+        String h = String.format("%08x%08x%08x%08x", a[0], a[1], a[2], a[3]);
+        return h.substring(0, 8) + "-" + h.substring(8, 12) + "-" + h.substring(12, 16) + "-" + h.substring(16, 20) + "-" + h.substring(20);
+    }
+
+    private static Loc posOf(Nbt.Compound pl, String label) {
+        Nbt.NList pos = pl == null ? null : pl.list("Pos");
+        if (pos == null || pos.size() < 3) return null;
+        return new Loc(((Number) pos.get(0)).doubleValue(), ((Number) pos.get(1)).doubleValue(), ((Number) pos.get(2)).doubleValue(), dimOf(pl.get("Dimension")), label);
+    }
+
+    /** Singleplayer position (level.dat Player tag, or players/data/&lt;uuid&gt;.dat on 26.1+, or any player file). */
+    public Loc player() {
+        try {
+            Nbt.Compound data = levelDat().comp("Data");
+            if (data != null) {
+                Loc l = posOf(data.comp("Player"), "Игрок");
+                if (l != null) return l;
+                Object u = data.get("singleplayer_uuid");
+                if (u instanceof int[] && ((int[]) u).length == 4) {
+                    String id = uuid((int[]) u);
+                    for (String dir : new String[] {"players/data", "playerdata"}) {
+                        String f = dir + "/" + id + ".dat";
+                        if (src.exists(f)) { l = posOf(readGz(f), "Игрок"); if (l != null) return l; }
+                    }
+                }
+            }
+            for (String dir : new String[] {"players/data", "playerdata"}) {
+                List<String> names = src.list(dir);
+                Collections.sort(names);
+                for (String n : names) if (n.endsWith(".dat")) { Loc l = posOf(readGz(dir + "/" + n), "Игрок"); if (l != null) return l; }
+            }
+        } catch (Exception ignored) {}
+        return null;
+    }
+
+    public Loc spawn() {
+        try {
+            Nbt.Compound d = levelDat().comp("Data");
+            if (d == null) return null;
+            if (d.get("SpawnX") instanceof Number) return new Loc(d.i("SpawnX", 0), d.i("SpawnY", 64), d.i("SpawnZ", 0), OVERWORLD, "Спавн");
+            Nbt.Compound sp = d.comp("spawn");
+            if (sp != null && sp.get("pos") instanceof int[] && ((int[]) sp.get("pos")).length == 3) {
+                int[] p = (int[]) sp.get("pos");
+                return new Loc(p[0], p[1], p[2], dimOf(sp.get("dimension")), "Спавн");
+            }
+        } catch (Exception ignored) {}
+        return null;
+    }
+
     private static long key(int a, int b) { return ((long) a << 32) | (b & 0xFFFFFFFFL); }
 
     private synchronized Anvil.Region region(int rx, int rz) throws IOException {

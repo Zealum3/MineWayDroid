@@ -6,6 +6,11 @@ public final class ExportOptions {
     public boolean blockEntities = true;     // Java formats only (chests, signs ...)
     public int dimension = JavaWorld.OVERWORLD;
 
+    // OBJ
+    public TextureSet textures = null;       // null => flat colours
+    public boolean objFloor = true;          // lowest geometry sits at Y = 0 (Blender floor)
+    public boolean objCenter = false;        // centre the model on X/Z
+
     public String safeName() {
         String n = name == null ? "Export" : name.replaceAll("[^\\p{L}\\p{N} _.-]", "_").trim();
         return n.isEmpty() ? "Export" : n;
