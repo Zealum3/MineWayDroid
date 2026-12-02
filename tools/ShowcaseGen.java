@@ -56,6 +56,7 @@ public class ShowcaseGen {
         set(10, 2, 14, "minecraft:ladder[facing=north,waterlogged=false]");
         set(12, 1, 14, "minecraft:water[level=0]"); set(12, 2, 14, "minecraft:lily_pad");
         set(14, 2, 14, "minecraft:oak_sign[rotation=0,waterlogged=false]");
+        set(6, 2, 9, "minecraft:wildflowers[facing=north,flower_amount=3]"); set(8, 2, 9, "minecraft:pink_petals[facing=east,flower_amount=4]");
 
         // world
         Nbt.NList secs = new Nbt.NList();
@@ -86,14 +87,15 @@ public class ShowcaseGen {
             "farmland_moist", "snow", "white_wool", "water_still", "chest", "ladder_x", "iron_door"};
         for (String n : opaque) ts.putRaw(n, fakeTex(n, false));
         String[] cut = {"oak_leaves", "glass", "glass_pane_top", "oak_door_bottom", "oak_door_top", "oak_trapdoor", "torch", "short_grass", "dandelion",
-            "tall_grass_bottom", "tall_grass_top", "wheat_stage5", "ladder", "lily_pad", "grass_block_side_overlay"};
+            "tall_grass_bottom", "tall_grass_top", "wheat_stage5", "ladder", "lily_pad", "grass_block_side_overlay", "wildflowers", "pink_petals"};
         for (String n : cut) ts.putRaw(n, fakeTex(n, true));
 
         JavaWorld w = new JavaWorld(new FileWorldSource(dir), 0);
         Selection sel = new Selection(0, 0, 0, 15, 6, 15);
-        for (int mode = 0; mode < 2; mode++) {
-            ExportOptions o = new ExportOptions(); o.name = "Showcase"; o.textures = mode == 1 ? ts : null; o.objFloor = true; o.objCenter = false;
-            FileOutputStream fo = new FileOutputStream("/tmp/show_" + (mode == 1 ? "tex" : "color") + ".zip");
+        for (int mode = 0; mode < 3; mode++) {
+            ExportOptions o = new ExportOptions(); o.name = "Showcase"; o.textures = mode >= 1 ? ts : null; o.objFloor = true; o.objCenter = false;
+            o.objAtlas = mode == 2;
+            FileOutputStream fo = new FileOutputStream("/tmp/show_" + (mode == 2 ? "atlas" : mode == 1 ? "tex" : "color") + ".zip");
             Exporter.run(w, sel, Format.OBJ, o, fo, null); fo.close();
         }
         // auto depth: selection over the grass should give y=1 (grass top) because plants / translucent are skipped

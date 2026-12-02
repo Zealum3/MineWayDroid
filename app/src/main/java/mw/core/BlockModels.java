@@ -100,21 +100,28 @@ public final class BlockModels {
     }
 
     // ------------------------------------------------------------------ tints
-    static final String GRASS = "91BD59", FOLIAGE = "77AB2F";
+    static String GRASS = "91BD59", FOLIAGE = "77AB2F";   // null = no tint
+
+    /** Sets biome tint colours (hex RRGGBB or null for none) used for grass / foliage textures. */
+    public static synchronized void setTints(String grass, String foliage) {
+        if (!java.util.Objects.equals(grass, GRASS) || !java.util.Objects.equals(foliage, FOLIAGE)) { GRASS = grass; FOLIAGE = foliage; CACHE.clear(); }
+    }
+
+    private static String tw(String name, String hex) { return hex == null ? name : name + "#" + hex; }
 
     private static String tint(String name) {
         if (name == null) return null;
         switch (name) {
             case "grass_block_top": case "short_grass": case "grass": case "tall_grass_top": case "tall_grass_bottom":
-            case "fern": case "large_fern_top": case "large_fern_bottom": case "sugar_cane": return name + "#" + GRASS;
-            case "grass_block_side": return name + "%" + GRASS;
-            case "vine": return name + "#" + FOLIAGE;
+            case "fern": case "large_fern_top": case "large_fern_bottom": case "sugar_cane": return tw(name, GRASS);
+            case "grass_block_side": return GRASS == null ? name : name + "%" + GRASS;
+            case "vine": return tw(name, FOLIAGE);
             case "lily_pad": return name + "#208030";
             case "water_still": case "water_flow": return name + "#3F76E4";
-            case "birch_leaves": return name + "#80A755";
-            case "spruce_leaves": return name + "#619961";
-            case "mangrove_leaves": return name + "#8DB127";
-            case "oak_leaves": case "jungle_leaves": case "acacia_leaves": case "dark_oak_leaves": return name + "#" + FOLIAGE;
+            case "birch_leaves": return FOLIAGE == null ? name : name + "#80A755";
+            case "spruce_leaves": return FOLIAGE == null ? name : name + "#619961";
+            case "mangrove_leaves": return FOLIAGE == null ? name : name + "#8DB127";
+            case "oak_leaves": case "jungle_leaves": case "acacia_leaves": case "dark_oak_leaves": return tw(name, FOLIAGE);
             default: return name;
         }
     }
@@ -260,6 +267,23 @@ public final class BlockModels {
             String t = tint(pick(ts, plant, plant + "_side", plant.equals("azalea_bush") ? "potted_azalea_bush_side" : null));
             m.planes.add(new Plane(3.5f, 3.5f, 12.5f, 12.5f, 6, 15, t));
             m.planes.add(new Plane(12.5f, 3.5f, 3.5f, 12.5f, 6, 15, t));
+            m.cutout = true;
+            return m;
+        }
+        // flat flower beds / leaf litter (1.20+/1.21.5+): up to 4 flat quadrants lying on the ground
+        if (n.equals("wildflowers") || n.equals("pink_petals") || n.equals("leaf_litter")) {
+            int amt = 1;
+            try { amt = Integer.parseInt(p(s, n.equals("leaf_litter") ? "segment_amount" : "flower_amount")); } catch (Exception ignored) {}
+            int rot = Math.max(0, Arrays.asList(HDIR).indexOf(p(s, "facing").isEmpty() ? "north" : p(s, "facing")));
+            int[][] order = {{0, 1}, {0, 0}, {1, 0}, {1, 1}};     // quadrant (qx,qz) for facing north: SW, NW, NE, SE
+            String t = pick(ts, n);
+            float y = n.equals("leaf_litter") ? 0.2f : 3f;
+            for (int i = 0; i < Math.min(4, Math.max(1, amt)); i++) {
+                int qx = order[i][0], qz = order[i][1];
+                for (int r = 0; r < rot; r++) { int nx = 1 - qz, nz = qx; qx = nx; qz = nz; }   // rotate clockwise
+                Box bx = box(m, qx * 8, y, qz * 8, qx * 8 + 8, y + 0.05f, qz * 8 + 8, all(t));
+                for (int fi = 0; fi < 6; fi++) bx.face[fi] = fi == UP || fi == DOWN;
+            }
             m.cutout = true;
             return m;
         }

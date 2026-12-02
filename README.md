@@ -1,5 +1,7 @@
 # Mineways Mobile (Android)
 
+Версия: см. `version.properties` (единственное место, где её нужно менять). CI называет APK `MinewaysMobile-v<версия>.apk`; тег `v<версия>` дополнительно создаёт GitHub Release.
+
 Мобильный аналог Mineways: открыть мир Minecraft Java, посмотреть карту сверху, **выделить область пальцем прямо на карте**
 и экспортировать её для Java и Bedrock. Цвета блоков на карте взяты из таблицы Mineways (лицензия Minutor/BSD, см. `block_colors.txt`).
 

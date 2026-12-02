@@ -320,6 +320,52 @@ public class SelfTest {
             if (n[0] * m[0] + n[1] * m[1] + n[2] * m[2] > 0) outward++; }
         check(vs.size() == 8 && fs.size() == 6 && outward == 6, "obj single block: 8 verts, 6 faces, all normals outward");
         check(oz.containsKey("model.mtl"), "obj mtl");
+        // ---------------- textures: legacy names, blocks/ folder, tint heuristics, cache round trip
+        ByteArrayOutputStream zb = new ByteArrayOutputStream();
+        try (ZipOutputStream zo = new ZipOutputStream(zb)) {
+            String[] legacy = {"grass_top", "grass_side", "log_oak", "log_oak_top", "planks_big_oak", "wool_colored_silver", "door_wood_lower", "wheat_stage_3", "flower_tulip_pink", "dirt"};
+            for (String n : legacy) {
+                zo.putNextEntry(new ZipEntry("assets/minecraft/textures/blocks/" + n + ".png"));
+                int[] tp = new int[256]; Arrays.fill(tp, n.equals("grass_top") ? 0xFF808080 : 0xFF40A030);
+                zo.write(Png.encode(16, 16, tp)); zo.closeEntry();
+            }
+        }
+        TextureSet lt = TextureSet.fromZip(new ByteArrayInputStream(zb.toByteArray()));
+        check(lt.has("grass_block_top") && lt.has("oak_log") && lt.has("oak_log_top") && lt.has("dark_oak_planks") && lt.has("light_gray_wool")
+            && lt.has("oak_door_bottom") && lt.has("wheat_stage3") && lt.has("pink_tulip") && lt.has("grass_block_side"), "legacy pack names (textures/blocks, pre-1.13) mapped to modern names");
+        int gray = lt.get("grass_block_top#91BD59").argb[0], green = lt.get("oak_log#77AB2F").argb[0];
+        check(gray != 0xFF808080 && green == 0xFF40A030, "tint applied to grey texture, skipped for already coloured texture");
+        ByteArrayOutputStream cz = new ByteArrayOutputStream(); lt.writeZip(cz);
+        TextureSet back = TextureSet.fromZip(new ByteArrayInputStream(cz.toByteArray()));
+        check(back.size() == lt.size() && back.has("oak_log"), "texture cache zip round trip");
+        TextureSet fill = new TextureSet(); fill.putRaw("stone", Png.encode(16, 16, new int[256]));
+        lt.fillMissing(fill); check(lt.has("stone"), "fillMissing from vanilla");
+
+        // ---------------- atlas save / load round trip + atlas OBJ
+        TextureSet src2 = new TextureSet();
+        int[] red = new int[256]; Arrays.fill(red, 0xFFFF0000); int[] blu = new int[256]; Arrays.fill(blu, 0x800000FF);
+        src2.putRaw("red_block", Png.encode(16, 16, red)); src2.putRaw("blue_glass", Png.encode(16, 16, blu));
+        int[] strip = new int[16 * 48]; Arrays.fill(strip, 0xFF00FF00); src2.putRaw("anim", Png.encode(16, 48, strip));
+        TextureAtlas.Packed pkd = TextureAtlas.pack(src2, Arrays.asList("red_block", "blue_glass", "anim", "nope"), null);
+        ByteArrayOutputStream ap = new ByteArrayOutputStream(), ai = new ByteArrayOutputStream();
+        TextureAtlas.save(pkd, "26.3", ap, ai);
+        TextureAtlas.Loaded al = TextureAtlas.load(new ByteArrayInputStream(ap.toByteArray()), new ByteArrayInputStream(ai.toByteArray()));
+        check(al.version.equals("26.3") && al.textures.size() == 3 && al.textures.get("red_block").argb[5] == 0xFFFF0000
+            && al.textures.get("blue_glass").argb[0] == 0x800000FF && al.textures.get("anim").w == 16, "atlas save/load keeps pixels, alpha and version");
+        check("26.3".equals(TextureAtlas.readVersion(new ByteArrayInputStream(ai.toByteArray()))), "atlas version readable without decoding");
+        TextureSet viaAtlas = new TextureSet(); viaAtlas.fillMissing(al.textures);
+        check(viaAtlas.has("red_block") && viaAtlas.get("red_block") != null, "fillMissing copies decoded atlas textures");
+
+        // auto floor: world is lowered so the lowest visible surface block sits at Y=0, nothing is cut
+        ExportOptions of = new ExportOptions(); of.objAutoFloor = true;
+        Selection fsel = new Selection(10, 40, 10, 50, 80, 50);
+        ByteArrayOutputStream fo = new ByteArrayOutputStream();
+        Exporter.run(w, fsel, Format.OBJ, of, fo, null);
+        int floorY = AutoDepth.minSurfaceHeight(w, 10, 10, 50, 50, 80);
+        double minYv = 1e9;
+        for (String line : new String(unzip(fo.toByteArray()).get("model.obj")).split("\n")) if (line.startsWith("v ")) minYv = Math.min(minYv, Double.parseDouble(line.split(" ")[2]));
+        check(Math.abs(minYv - (fsel.y1 - floorY)) < 0.01 && minYv < 0, "auto floor: lowest surface block at Y=0, underground below (min y=" + minYv + ", floor=" + floorY + ")");
+
         System.out.println(fails == 0 ? "ALL TESTS PASSED" : fails + " FAILURES");
         System.exit(fails == 0 ? 0 : 1);
     }

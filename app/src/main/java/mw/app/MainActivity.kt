@@ -35,6 +35,7 @@ import mw.core.JavaWorld
 import mw.core.Progress
 import mw.core.Selection
 import mw.core.SelectionGrid
+import mw.core.TextureAtlas
 import mw.core.TextureSet
 import mw.core.WorldSource
 import java.io.BufferedOutputStream
@@ -58,6 +59,7 @@ class MainActivity : Activity(), MapView.Listener {
     private lateinit var moveBtn: Button
     private lateinit var selectBtn: Button
     private lateinit var autoCheck: CheckBox
+    private lateinit var cropCheck: CheckBox
     private val ui = Handler(Looper.getMainLooper())
 
     private var world: JavaWorld? = null
@@ -111,10 +113,14 @@ class MainActivity : Activity(), MapView.Listener {
         panel.addView(info)
 
         autoCheck = CheckBox(this)
-        autoCheck.text = "Авто-высота (низ = самая низкая поверхность, как в Mineways)"
+        autoCheck.text = "Авто-высота: пол Blender по самой низкой поверхности (мир не обрезается, опускается целиком)"
         autoCheck.setTextColor(0xFFCCCCCC.toInt()); autoCheck.textSize = 12f
         autoCheck.isChecked = true
         panel.addView(autoCheck)
+        cropCheck = CheckBox(this)
+        cropCheck.text = "Обрезать низ выделения по авто-высоте (как в Mineways)"
+        cropCheck.setTextColor(0xFFCCCCCC.toInt()); cropCheck.textSize = 12f
+        panel.addView(cropCheck)
 
         topLabel = label(); bottomLabel = label()
         topSeek = seek(383) { topChanged() }
@@ -142,6 +148,7 @@ class MainActivity : Activity(), MapView.Listener {
         updateLabels()
         updateInfo()
         restoreTextures()
+        checkTextureUpdate()
     }
 
     private fun iconButton(text: String, iconRes: Int, click: () -> Unit): Button {
@@ -205,7 +212,7 @@ class MainActivity : Activity(), MapView.Listener {
     override fun onSelectionFinished() {
         val w = world ?: return
         val s = map.selection ?: return
-        if (!autoCheck.isChecked) return
+        if (!cropCheck.isChecked) return
         val yMax = topY
         Thread {
             val y = AutoDepth.minSurfaceHeight(w, s[0], s[1], s[2], s[3], yMax)
@@ -224,13 +231,16 @@ class MainActivity : Activity(), MapView.Listener {
         if (!::info.isInitialized) return
         val sel = currentSelection()
         if (sel == null) {
-            info.text = if (world == null) "Откройте мир Java (папка или ZIP)"
+            info.text = if (world == null) "Mineways Mobile v${appVersion()}\nОткройте мир Java (папка или ZIP)"
             else "«$worldName»: нажмите «Выделение» и обведите область (касание = один чанк)"
         } else {
             info.text = "Выделено ${sel.sizeX()}×${sel.sizeY()}×${sel.sizeZ()} = ${"%,d".format(sel.volume())} блоков, чанков: ${sel.chunkCount()}\n" +
                 "X ${sel.x1}…${sel.x2}   Z ${sel.z1}…${sel.z2}"
         }
     }
+
+    private fun appVersion(): String =
+        try { packageManager.getPackageInfo(packageName, 0).versionName ?: "?" } catch (e: Exception) { "?" }
 
     private fun toast(t: String) = Toast.makeText(this, t, Toast.LENGTH_LONG).show()
 
@@ -421,26 +431,95 @@ class MainActivity : Activity(), MapView.Listener {
     }
 
     // ------------------------------------------------------------------ textures
+    private val atlasPng get() = File(filesDir, "atlas.png")
+    private val atlasIdx get() = File(filesDir, "atlas.txt")
+
+    private fun atlasVersion(): String? =
+        if (atlasIdx.exists()) try { atlasIdx.inputStream().use { TextureAtlas.readVersion(it) } } catch (e: Exception) { null } else null
+
     private fun textureDialog() {
         val n = textures?.size() ?: 0
-        AlertDialog.Builder(this).setTitle("Текстуры для OBJ")
-            .setMessage(if (n > 0) "Загружено текстур блоков: $n" else "Выберите ресурспак (.zip) или клиент Minecraft (.jar): из него берутся текстуры блоков.")
-            .setPositiveButton("Выбрать файл…") { _, _ ->
-                val i = Intent(Intent.ACTION_OPEN_DOCUMENT)
-                i.addCategory(Intent.CATEGORY_OPENABLE)
-                i.type = "*/*"
-                startActivityForResult(i, REQ_TEX)
-            }
-            .setNeutralButton("Убрать") { _, _ ->
-                textures = null
-                getSharedPreferences("mw", MODE_PRIVATE).edit().remove("tex_uri").apply()
+        val ver = atlasVersion()
+        AlertDialog.Builder(this).setTitle(if (n > 0) "Текстуры: загружено $n" else "Текстуры для OBJ")
+            .setItems(arrayOf(
+                if (ver != null) "Обновить атлас Mojang (сейчас $ver)" else "Скачать текстуры Minecraft (с серверов Mojang)",
+                "Выбрать ресурспак (.zip) или client.jar…",
+                "Убрать ресурспак (оставить ванильные)",
+                "Удалить все текстуры"
+            )) { _, i ->
+                when (i) {
+                    0 -> downloadVanilla()
+                    1 -> {
+                        val pick = Intent(Intent.ACTION_OPEN_DOCUMENT)
+                        pick.addCategory(Intent.CATEGORY_OPENABLE)
+                        pick.type = "*/*"
+                        startActivityForResult(pick, REQ_TEX)
+                    }
+                    2 -> { getSharedPreferences("mw", MODE_PRIVATE).edit().remove("tex_uri").apply(); restoreTextures() }
+                    else -> {
+                        getSharedPreferences("mw", MODE_PRIVATE).edit().remove("tex_uri").apply()
+                        atlasPng.delete(); atlasIdx.delete(); textures = null
+                    }
+                }
             }
             .setNegativeButton("Закрыть", null).show()
     }
 
+    private fun loadCache(): TextureSet? {
+        if (!atlasPng.exists() || !atlasIdx.exists()) return null
+        return try {
+            atlasPng.inputStream().buffered().use { p -> atlasIdx.inputStream().buffered().use { x -> TextureAtlas.load(p, x).textures } }
+        } catch (e: Exception) { null }
+    }
+
+    /** Downloads the client jar as a stream (it is never saved), builds one atlas from its block textures and keeps only that. */
+    private fun downloadVanilla() {
+        val dlg = ProgressDialog(this)
+        dlg.setMessage("Подключение к Mojang…"); dlg.setCancelable(false); dlg.show()
+        Thread {
+            var err: String? = null
+            var version: String? = null
+            var count = 0
+            try {
+                val r = TextureDownloader.download { m -> runOnUiThread { dlg.setMessage(m) } }
+                runOnUiThread { dlg.setMessage("Сборка атласа…") }
+                val pk = TextureAtlas.pack(r.textures, r.textures.names().toList(), null)
+                FileOutputStream(atlasPng).use { p -> FileOutputStream(atlasIdx).use { x -> TextureAtlas.save(pk, r.version, p, x) } }
+                File(filesDir, "vanilla_textures.zip").delete()
+                version = r.version; count = pk.names.size
+            } catch (e: Throwable) { err = e.message ?: e.toString() }
+            runOnUiThread {
+                dlg.dismiss()
+                if (err != null || version == null) error("Не удалось скачать текстуры: $err")
+                else { toast("Атлас Minecraft $version собран: $count текстур"); restoreTextures() }
+            }
+        }.start()
+    }
+
+    /** At start-up: if Mojang has a newer release than the atlas was built from, offer to rebuild it. */
+    private fun checkTextureUpdate() {
+        val cur = atlasVersion() ?: return
+        Thread {
+            val latest = try { TextureDownloader.latestVersion() } catch (e: Exception) { return@Thread }
+            val prefs = getSharedPreferences("mw", MODE_PRIVATE)
+            if (latest != cur && prefs.getString("skip_tex_ver", null) != latest) runOnUiThread {
+                AlertDialog.Builder(this).setTitle("Вышла версия Minecraft $latest")
+                    .setMessage("Атлас текстур собран для $cur. Скачать текстуры $latest и пересобрать атлас?")
+                    .setPositiveButton("Обновить") { _, _ -> downloadVanilla() }
+                    .setNegativeButton("Позже") { _, _ -> prefs.edit().putString("skip_tex_ver", latest).apply() }
+                    .show()
+            }
+        }.start()
+    }
+
+    /** Loads the chosen resource pack (if any) on top of the cached vanilla textures. */
     private fun restoreTextures() {
-        val s = getSharedPreferences("mw", MODE_PRIVATE).getString("tex_uri", null) ?: return
-        loadTextures(Uri.parse(s), false)
+        val s = getSharedPreferences("mw", MODE_PRIVATE).getString("tex_uri", null)
+        if (s != null) loadTextures(Uri.parse(s), false)
+        else Thread {
+            val c = loadCache()
+            runOnUiThread { textures = c }
+        }.start()
     }
 
     private fun loadTextures(uri: Uri, loud: Boolean) {
@@ -449,12 +528,16 @@ class MainActivity : Activity(), MapView.Listener {
         Thread {
             var ts: TextureSet? = null
             var err: String? = null
-            try { ts = contentResolver.openInputStream(uri)!!.use { TextureSet.fromZip(it.buffered()) } }
-            catch (e: Throwable) { err = e.message ?: e.toString() }
+            try {
+                val t = contentResolver.openInputStream(uri)!!.use { TextureSet.fromZip(it.buffered()) }
+                t.fillMissing(loadCache())      // blocks the pack does not cover come from vanilla
+                ts = t
+            } catch (e: Throwable) { err = e.message ?: e.toString() }
+            val loaded = ts
             runOnUiThread {
                 dlg?.dismiss()
-                if (ts != null && ts.size() > 0) { textures = ts; if (loud) toast("Загружено текстур: ${ts.size()}") }
-                else if (loud) error(err ?: "В файле нет папки assets/minecraft/textures/block")
+                if (loaded != null && loaded.size() > 0) { textures = loaded; if (loud) toast("Загружено текстур: ${loaded.size()}") }
+                else if (loud) error(err ?: "В файле нет текстур блоков (assets/minecraft/textures/block или blocks). Это не клиентский jar? У server.jar текстур нет.")
             }
         }.start()
     }
@@ -489,7 +572,20 @@ class MainActivity : Activity(), MapView.Listener {
         tex.isEnabled = textures != null; tex.isChecked = textures != null
         val floor = CheckBox(this); floor.text = "OBJ: опустить на пол Blender (мин. высота = 0)"; floor.isChecked = true
         val center = CheckBox(this); center.text = "OBJ: центрировать по X/Z"; center.isChecked = false
-        for (c in arrayOf(shift, ents, tex, floor, center)) col.addView(c)
+        val atlasCb = CheckBox(this); atlasCb.text = "OBJ: один атлас (3 материала вместо сотен)"; atlasCb.isChecked = true
+        for (c in arrayOf(shift, ents, tex, atlasCb, floor, center)) col.addView(c)
+        val tintLabel = TextView(this); tintLabel.text = "OBJ: окраска травы и листвы"; tintLabel.textSize = 12f
+        col.addView(tintLabel)
+        val tintGroup = RadioGroup(this)
+        val tintNames = arrayOf("Равнины", "Лес", "Джунгли", "Без окраски (как в текстуре)")
+        val tintButtons = ArrayList<RadioButton>()
+        for ((i, tn) in tintNames.withIndex()) {
+            val rb = RadioButton(this)
+            rb.id = View.generateViewId(); rb.text = tn
+            tintGroup.addView(rb); tintButtons.add(rb)
+            if (i == 0) rb.isChecked = true
+        }
+        col.addView(tintGroup)
 
         AlertDialog.Builder(this).setTitle("Экспорт ${sel.sizeX()}×${sel.sizeY()}×${sel.sizeZ()}")
             .setView(ScrollView(this).apply { addView(col) })
@@ -511,6 +607,11 @@ class MainActivity : Activity(), MapView.Listener {
                     it.textures = if (tex.isChecked) textures else null
                     it.objFloor = floor.isChecked
                     it.objCenter = center.isChecked
+                    it.objAtlas = atlasCb.isChecked
+                    it.objAutoFloor = autoCheck.isChecked && floor.isChecked
+                    val ti = tintButtons.indexOfFirst { b -> b.isChecked }.coerceAtLeast(0)
+                    it.grassTint = arrayOf("91BD59", "79C05A", "59C93C", null)[ti]
+                    it.foliageTint = arrayOf("77AB2F", "59AE30", "30BB0B", null)[ti]
                 }
                 val i = Intent(Intent.ACTION_CREATE_DOCUMENT)
                 i.addCategory(Intent.CATEGORY_OPENABLE)

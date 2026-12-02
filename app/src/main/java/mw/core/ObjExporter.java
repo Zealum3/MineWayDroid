@@ -33,11 +33,10 @@ public final class ObjExporter {
         final TextureSet ts;
         final Map<Long, Integer> verts = new HashMap<>();
         final List<int[]> vlist = new ArrayList<>();
-        final Map<Long, Integer> uvs = new HashMap<>();
-        final List<int[]> uvlist = new ArrayList<>();
         final Map<String, Mat> mats = new LinkedHashMap<>();
         final Map<String, IntBuf> quads = new LinkedHashMap<>();
         final Map<String, Boolean> alphaCache = new HashMap<>();
+        final Set<String> missing = new TreeSet<>();
         int minY = Integer.MAX_VALUE, minX = Integer.MAX_VALUE, maxX = Integer.MIN_VALUE, minZ = Integer.MAX_VALUE, maxZ = Integer.MIN_VALUE;
         Builder(TextureSet ts) { this.ts = ts; }
 
@@ -51,6 +50,7 @@ public final class ObjExporter {
         /** Material for a face texture key (or flat colour when absent / unavailable). */
         Mat material(String key, BlockState s, boolean water) {
             boolean usable = key != null && ts != null && ts.get(key) != null;
+            if (ts != null && !usable) missing.add(key != null ? "texture: " + key : "block: " + s.name);
             String name = usable ? "t_" + key.replaceAll("[^A-Za-z0-9_]", "_") : String.format("c_%06X%s", s.rgb & 0xFFFFFF, water ? "_w" : "");
             Mat m = mats.get(name);
             if (m == null) {
@@ -71,22 +71,17 @@ public final class ObjExporter {
             return i;
         }
 
-        int uv(int u, int v) {
-            long k = ((long) u << 32) ^ (v & 0xFFFFFFFFL);
-            Integer i = uvs.get(k);
-            if (i == null) { i = uvlist.size() + 1; uvlist.add(new int[] {u, v}); uvs.put(k, i); }
-            return i;
-        }
-
         void quad(Mat m, int[][] pos, int[][] uvv) {
             IntBuf b = quads.get(m.name);
-            for (int i = 0; i < 4; i++) { b.add(vert(pos[i][0], pos[i][1], pos[i][2])); b.add(uv(uvv[i][0], uvv[i][1])); }
+            for (int i = 0; i < 4; i++) { b.add(vert(pos[i][0], pos[i][1], pos[i][2])); b.add(uvv[i][0]); b.add(uvv[i][1]); }
         }
     }
 
     public static void export(JavaWorld w, Selection sel, ExportOptions o, OutputStream out, Progress p) throws IOException {
         SelectionGrid g = SelectionGrid.load(w, sel, false, p);
         TextureSet ts = o.textures;
+        BlockModels.setTints(o.grassTint, o.foliageTint);
+        int floorY = o.objAutoFloor ? AutoDepth.minSurfaceHeight(w, sel.x1, sel.z1, sel.x2, sel.z2, sel.y2) : AutoDepth.NONE;
         int np = g.palette.size();
         BlockModels.Model[] model = new BlockModels.Model[np], modelLiq = new BlockModels.Model[np];
         boolean[] occl = new boolean[np], liquid = new boolean[np];
@@ -120,22 +115,74 @@ public final class ObjExporter {
             }
         }
 
-        int shY = o.objFloor && bd.minY != Integer.MAX_VALUE ? bd.minY : 0;
+        // ---- materials / atlas
+        boolean atlas = o.objAtlas && ts != null;
+        List<Mat> usedTex = new ArrayList<>();
+        Set<String> waterKeys = new HashSet<>();
+        for (Mat m : bd.mats.values()) if (bd.quads.get(m.name).n > 0 && m.texKey != null) { usedTex.add(m); if (m.water) waterKeys.add(m.texKey); }
+        TextureAtlas.Packed pk = null;
+        Map<String, Integer> tileOf = new HashMap<>();
+        if (atlas && !usedTex.isEmpty()) {
+            List<String> keys = new ArrayList<>();
+            for (Mat m : usedTex) if (!keys.contains(m.texKey)) keys.add(m.texKey);
+            pk = TextureAtlas.pack(ts, keys, waterKeys);
+            for (int i = 0; i < pk.names.size(); i++) tileOf.put(pk.names.get(i), i);
+        }
+        Map<String, List<Mat>> targets = new LinkedHashMap<>();
+        for (Mat m : bd.mats.values()) {
+            if (bd.quads.get(m.name).n == 0) continue;
+            String tn = atlas && m.texKey != null ? (m.water ? "atlas_water" : m.alpha ? "atlas_cutout" : "atlas_opaque") : m.name;
+            List<Mat> l = targets.get(tn);
+            if (l == null) { l = new ArrayList<>(); targets.put(tn, l); }
+            l.add(m);
+        }
+
+        // ---- faces with final texture coordinates
+        Map<Long, Integer> vtIdx = new HashMap<>();
+        List<float[]> vtOut = new ArrayList<>();
+        Map<String, IntBuf> outFaces = new LinkedHashMap<>();
+        for (Map.Entry<String, List<Mat>> t : targets.entrySet()) {
+            IntBuf of = new IntBuf();
+            outFaces.put(t.getKey(), of);
+            for (Mat m : t.getValue()) {
+                IntBuf q = bd.quads.get(m.name);
+                Integer tile = atlas && m.texKey != null && pk != null ? tileOf.get(m.texKey) : null;
+                for (int i = 0; i < q.n; i += 12) for (int k = 0; k < 4; k++) {
+                    int vi = q.a[i + k * 3];
+                    float u = q.a[i + k * 3 + 1] / (float) S, v = q.a[i + k * 3 + 2] / (float) S;
+                    if (tile != null) {
+                        int col = tile % pk.cols, row = tile / pk.cols;
+                        float e = 0.25f / pk.tile;
+                        u = (col + e + u * (1 - 2 * e)) / pk.cols;
+                        v = 1f - (row + e + (1f - v) * (1 - 2 * e)) / pk.rows;
+                    }
+                    long key = ((long) Math.round(u * 100000) << 32) ^ (Math.round(v * 100000) & 0xFFFFFFFFL);
+                    Integer id = vtIdx.get(key);
+                    if (id == null) { id = vtOut.size() + 1; vtOut.add(new float[] {u, v}); vtIdx.put(key, id); }
+                    of.add(vi); of.add(id);
+                }
+            }
+        }
+
+        int shY = floorY != AutoDepth.NONE ? (floorY - sel.y1) * S : o.objFloor && bd.minY != Integer.MAX_VALUE ? bd.minY : 0;
         int shX = 0, shZ = 0;
         if (o.objCenter && bd.minX != Integer.MAX_VALUE) { shX = (bd.minX + bd.maxX) / 2; shZ = (bd.minZ + bd.maxZ) / 2; }
 
         ZipOutputStream zip = new ZipOutputStream(out);
         Writer mw = new BufferedWriter(new OutputStreamWriter(openEntry(zip, "model.mtl"), "UTF-8"));
-        Set<String> written = new HashSet<>();
         List<Mat> texMats = new ArrayList<>();
-        for (Mat m : bd.mats.values()) {
-            if (bd.quads.get(m.name).n == 0) continue;
-            mw.write("newmtl " + m.name + "\n");
+        for (Map.Entry<String, List<Mat>> t : targets.entrySet()) {
+            Mat m = t.getValue().get(0);
+            String tn = t.getKey();
+            mw.write("newmtl " + tn + "\n");
             if (m.texKey != null) {
-                mw.write("Ka 1 1 1\nKd 1 1 1\nKs 0 0 0\nd " + (m.water ? "0.7" : "1") + "\nillum 1\n");
-                mw.write("map_Kd textures/" + m.name + ".png\n");
-                if (m.alpha) mw.write("map_d textures/" + m.name + ".png\n");
-                texMats.add(m);
+                boolean atlasMat = tn.startsWith("atlas_");
+                boolean water = m.water, cut = atlasMat ? tn.equals("atlas_cutout") : m.alpha;
+                String file = atlasMat ? "textures/atlas.png" : "textures/" + m.name + ".png";
+                mw.write("Ka 1 1 1\nKd 1 1 1\nKs 0 0 0\nd " + (water ? "0.7" : "1") + "\nillum 1\n");
+                mw.write("map_Kd " + file + "\n");
+                if (cut) mw.write("map_d " + file + "\n");
+                if (!atlasMat) texMats.add(m);
             } else {
                 float r = ((m.rgb >> 16) & 255) / 255f, gg = ((m.rgb >> 8) & 255) / 255f, b = (m.rgb & 255) / 255f;
                 mw.write(String.format(Locale.ROOT, "Ka %.4f %.4f %.4f\nKd %.4f %.4f %.4f\nKs 0 0 0\nd %s\nillum 1\n", r, gg, b, r, gg, b, m.water ? "0.7" : "1"));
@@ -152,14 +199,9 @@ public final class ObjExporter {
             sb.append("v "); num(sb, v[0] - shX); sb.append(' '); num(sb, v[1] - shY); sb.append(' '); num(sb, v[2] - shZ); sb.append('\n');
             ow.write(sb.toString());
         }
-        for (int[] t : bd.uvlist) {
-            sb.setLength(0);
-            sb.append("vt "); num(sb, t[0]); sb.append(' '); num(sb, t[1]); sb.append('\n');
-            ow.write(sb.toString());
-        }
-        for (Map.Entry<String, IntBuf> e : bd.quads.entrySet()) {
+        for (float[] t : vtOut) ow.write(String.format(Locale.ROOT, "vt %.5f %.5f\n", t[0], t[1]));
+        for (Map.Entry<String, IntBuf> e : outFaces.entrySet()) {
             IntBuf b = e.getValue();
-            if (b.n == 0) continue;
             ow.write("usemtl " + e.getKey() + "\n");
             for (int i = 0; i < b.n; i += 8) {
                 sb.setLength(0);
@@ -171,13 +213,27 @@ public final class ObjExporter {
         }
         ow.flush(); zip.closeEntry();
 
-        for (Mat m : texMats) {
-            if (!written.add(m.name)) continue;
-            Png.Image im = ts.get(m.texKey);
-            int[] px = im.argb;
-            if (m.water) { px = px.clone(); for (int i = 0; i < px.length; i++) px[i] |= 0xFF000000; }
-            zip.putNextEntry(new ZipEntry("textures/" + m.name + ".png"));
-            zip.write(Png.encode(im.w, im.h, px));
+        if (pk != null) {
+            zip.putNextEntry(new ZipEntry("textures/atlas.png"));
+            zip.write(Png.encode(pk.width(), pk.height(), pk.px));
+            zip.closeEntry();
+        } else {
+            Set<String> written = new HashSet<>();
+            for (Mat m : texMats) {
+                if (!written.add(m.name)) continue;
+                Png.Image im = ts.get(m.texKey);
+                int[] px = im.argb;
+                if (m.water) { px = px.clone(); for (int i = 0; i < px.length; i++) px[i] |= 0xFF000000; }
+                zip.putNextEntry(new ZipEntry("textures/" + m.name + ".png"));
+                zip.write(Png.encode(im.w, im.h, px));
+                zip.closeEntry();
+            }
+        }
+        if (ts != null && !bd.missing.isEmpty()) {
+            zip.putNextEntry(new ZipEntry("missing_textures.txt"));
+            StringBuilder r = new StringBuilder("Missing textures (flat colour used instead):\n");
+            for (String m : bd.missing) r.append(m).append('\n');
+            zip.write(r.toString().getBytes("UTF-8"));
             zip.closeEntry();
         }
         zip.finish();
