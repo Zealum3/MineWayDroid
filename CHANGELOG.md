@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.6.1 (was 0.6.0)
+- Grass block side is always composited over the dirt texture (it showed black, also with "no tint").
+- Smooth per-biome grass / foliage / water colours like the game: biome temperature+downfall -> colormap/grass.png and foliage.png, fixed colours for badlands, swamp, cherry grove..., 5x5 blend; re-download the atlas once so the colour maps are stored.
+- Wall torches: texture rows were shifted (torch looked cut); fixed.
+- Transparent texture pixels get the colour of their neighbours (alpha bleeding): no dark fringes around flowers, leaves, grass.
+
 ## 0.6.0
 - One texture atlas (`atlas.png` + `atlas.txt` with the Minecraft version) is built after the in-app download; the client jar is streamed and never stored.
 - On start the app compares the atlas version with Mojang's latest release and offers to rebuild it.

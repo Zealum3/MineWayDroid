@@ -27,6 +27,7 @@ public final class TextureAtlas {
         List<Png.Image> imgs = new ArrayList<>();
         int tile = 16;
         for (String k : keys) {
+            if (k.startsWith("colormap/")) continue;
             Png.Image im = ts.get(k);
             if (im == null) continue;
             names.add(k); imgs.add(im);
@@ -37,7 +38,7 @@ public final class TextureAtlas {
         int w = cols * tile;
         int[] px = new int[w * rows * tile];
         for (int i = 0; i < imgs.size(); i++) {
-            Png.Image im = imgs.get(i);
+            Png.Image im = bleed(imgs.get(i));
             boolean opaque = forceOpaque != null && forceOpaque.contains(names.get(i));
             int ox = (i % cols) * tile, oy = (i / cols) * tile;
             for (int y = 0; y < tile; y++) for (int x = 0; x < tile; x++) {
@@ -47,6 +48,39 @@ public final class TextureAtlas {
             }
         }
         return new Packed(tile, cols, rows, px, names);
+    }
+
+    /**
+     * Copies colour into fully transparent pixels from their opaque neighbours ("alpha bleeding"), so cut-out
+     * textures (leaves, flowers, panes) get no dark fringes when the renderer filters them.
+     */
+    public static Png.Image bleed(Png.Image im) {
+        int w = im.w, h = im.h;
+        int[] px = im.argb.clone();
+        boolean[] known = new boolean[px.length];
+        boolean any = false;
+        for (int i = 0; i < px.length; i++) { known[i] = (px[i] >>> 24) != 0; any |= !known[i]; }
+        if (!any) return im;
+        for (int pass = 0; pass < 6; pass++) {
+            boolean[] nk = known.clone();
+            int[] np = px.clone();
+            boolean changed = false;
+            for (int y = 0; y < h; y++) for (int x = 0; x < w; x++) {
+                int i = y * w + x;
+                if (known[i]) continue;
+                int r = 0, g = 0, b = 0, n = 0;
+                for (int dy = -1; dy <= 1; dy++) for (int dx = -1; dx <= 1; dx++) {
+                    int xx = x + dx, yy = y + dy;
+                    if (xx < 0 || yy < 0 || xx >= w || yy >= h || !known[yy * w + xx]) continue;
+                    int c = px[yy * w + xx];
+                    r += (c >> 16) & 255; g += (c >> 8) & 255; b += c & 255; n++;
+                }
+                if (n > 0) { np[i] = (r / n) << 16 | (g / n) << 8 | (b / n); nk[i] = true; changed = true; }
+            }
+            px = np; known = nk;
+            if (!changed) break;
+        }
+        return new Png.Image(w, h, px);
     }
 
     public static void save(Packed pk, String version, OutputStream png, OutputStream index) throws IOException {

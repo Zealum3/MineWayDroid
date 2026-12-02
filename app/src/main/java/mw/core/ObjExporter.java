@@ -38,12 +38,47 @@ public final class ObjExporter {
         final Map<String, Boolean> alphaCache = new HashMap<>();
         final Set<String> missing = new TreeSet<>();
         int minY = Integer.MAX_VALUE, minX = Integer.MAX_VALUE, maxX = Integer.MIN_VALUE, minZ = Integer.MAX_VALUE, maxZ = Integer.MIN_VALUE;
+        ExportOptions o; BiomeTint.Field field;
+        final Map<Integer, String> hexCache = new HashMap<>();
         Builder(TextureSet ts) { this.ts = ts; }
+
+        private String hex(int rgb) {
+            int q = ((rgb >> 16) & 0xF8 | 4) << 16 | ((rgb >> 8) & 0xF8 | 4) << 8 | (rgb & 0xF8 | 4);   // 8-step quantisation keeps variants few
+            String h = hexCache.get(q);
+            if (h == null) { h = String.format("%06X", q); hexCache.put(q, h); }
+            return h;
+        }
+
+        /** Resolves tint markers of a texture key for the block in grid column (gx, gz). */
+        String res(String key, int gx, int gz) {
+            if (key == null) return null;
+            int p = key.indexOf('@');
+            if (p < 0) {
+                int e = key.indexOf("#=");
+                if (e < 0) return key;
+                boolean on = o.biomeTint || o.foliageTint != null;
+                return on ? key.substring(0, e) + "#" + key.substring(e + 2) : key.substring(0, e);
+            }
+            char kind = key.charAt(p + 1);
+            String head = key.substring(0, p);
+            String hx;
+            if (field != null) {
+                int[] arr = kind == 'G' ? field.grass : kind == 'F' ? field.foliage : field.water;
+                hx = hex(arr[gz * field.sx + gx]);
+            } else hx = kind == 'G' ? o.grassTint : kind == 'F' ? o.foliageTint : "3F76E4";
+            if (hx == null) return head.endsWith("%") ? head + "FFFFFF" : head.substring(0, head.length() - 1);
+            return head + hx;
+        }
 
         boolean texAlpha(String key) {
             if (key == null || ts == null) return false;
             Boolean b = alphaCache.get(key);
-            if (b == null) { Png.Image im = ts.get(key); b = im != null && im.hasAlpha(); alphaCache.put(key, b); }
+            if (b == null) {
+                int cut = key.length();
+                for (char ch : new char[] {'#', '%'}) { int i = key.indexOf(ch); if (i >= 0 && i < cut) cut = i; }
+                Png.Image im = ts.get(key.substring(0, cut));
+                b = im != null && im.hasAlpha(); alphaCache.put(key, b);
+            }
             return b;
         }
 
@@ -80,12 +115,13 @@ public final class ObjExporter {
     public static void export(JavaWorld w, Selection sel, ExportOptions o, OutputStream out, Progress p) throws IOException {
         SelectionGrid g = SelectionGrid.load(w, sel, false, p);
         TextureSet ts = o.textures;
-        BlockModels.setTints(o.grassTint, o.foliageTint);
         int floorY = o.objAutoFloor ? AutoDepth.minSurfaceHeight(w, sel.x1, sel.z1, sel.x2, sel.z2, sel.y2) : AutoDepth.NONE;
         int np = g.palette.size();
         BlockModels.Model[] model = new BlockModels.Model[np], modelLiq = new BlockModels.Model[np];
         boolean[] occl = new boolean[np], liquid = new boolean[np];
         Builder bd = new Builder(ts);
+        bd.o = o;
+        if (o.biomeTint && ts != null && ts.has("colormap/grass")) bd.field = BiomeTint.build(w, sel, ts, o.biomeBlend);
         for (int i = 0; i < np; i++) {
             BlockState s = g.palette.get(i);
             model[i] = BlockModels.build(s, false, ts);
@@ -221,7 +257,7 @@ public final class ObjExporter {
             Set<String> written = new HashSet<>();
             for (Mat m : texMats) {
                 if (!written.add(m.name)) continue;
-                Png.Image im = ts.get(m.texKey);
+                Png.Image im = TextureAtlas.bleed(ts.get(m.texKey));
                 int[] px = im.argb;
                 if (m.water) { px = px.clone(); for (int i = 0; i < px.length; i++) px[i] |= 0xFF000000; }
                 zip.putNextEntry(new ZipEntry("textures/" + m.name + ".png"));
@@ -270,7 +306,7 @@ public final class ObjExporter {
                     if (hidesFull(ni, pi, occl, liquid, m, s, g.palette.get(ni))) continue;
                 }
             }
-            Mat mat = bd.material(bx.tex[tf], s, m.water);
+            Mat mat = bd.material(bd.res(bx.tex[tf], x, z), s, m.water);
             int[][] pos = new int[4][3], uv = new int[4][2];
             for (int c = 0; c < 4; c++) {
                 int a = (c == 1 || c == 2) ? 1 : 0, b = (c == 2 || c == 3) ? 1 : 0;
@@ -286,12 +322,12 @@ public final class ObjExporter {
                 pos[c][2] = (-z - 1) * S + Math.round(cv[2] * 10);
                 float u, v;
                 switch (f) {
-                    case 0: u = zs; v = ys; break;
-                    case 1: u = 16 - zs; v = ys; break;
+                    case 0: u = zs; v = ys - bx.vOff; break;
+                    case 1: u = 16 - zs; v = ys - bx.vOff; break;
                     case 2: u = xs; v = 16 - zs; break;
                     case 3: u = xs; v = zs; break;
-                    case 4: u = xs; v = ys; break;
-                    default: u = 16 - xs; v = ys; break;
+                    case 4: u = xs; v = ys - bx.vOff; break;
+                    default: u = 16 - xs; v = ys - bx.vOff; break;
                 }
                 uv[c][0] = Math.round(u * 10); uv[c][1] = Math.round(v * 10);
             }
@@ -306,7 +342,7 @@ public final class ObjExporter {
     }
 
     private static void emitPlane(Builder bd, BlockState s, BlockModels.Plane pl, int x, int y, int z) {
-        Mat mat = bd.material(pl.tex, s, false);
+        Mat mat = bd.material(bd.res(pl.tex, x, z), s, false);
         float[][] c = {{pl.x0, pl.y0, pl.z0}, {pl.x1, pl.y0, pl.z1}, {pl.x1, pl.y1, pl.z1}, {pl.x0, pl.y1, pl.z0}};
         float len = (float) Math.hypot(pl.x1 - pl.x0, pl.z1 - pl.z0);
         float[] us = {0, 16, 16, 0};

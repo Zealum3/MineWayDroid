@@ -356,6 +356,40 @@ public class SelfTest {
         TextureSet viaAtlas = new TextureSet(); viaAtlas.fillMissing(al.textures);
         check(viaAtlas.has("red_block") && viaAtlas.get("red_block") != null, "fillMissing copies decoded atlas textures");
 
+        // ---------------- 0.6.1: grass side over dirt, alpha bleeding, per-biome smooth tint
+        TextureSet gs = new TextureSet();
+        int[] dirtPx = new int[256]; Arrays.fill(dirtPx, 0xFF664422);
+        int[] sidePx = new int[256]; for (int i = 0; i < 256; i++) sidePx[i] = i < 32 ? 0xFF55AA33 : 0x00000000;   // transparent where dirt shows
+        gs.putRaw("dirt", Png.encode(16, 16, dirtPx)); gs.putRaw("grass_block_side", Png.encode(16, 16, sidePx));
+        check(gs.get("grass_block_side%FFFFFF").argb[200] == 0xFF664422 && gs.get("grass_block_side%91BD59").argb[200] == 0xFF664422,
+            "grass side is composited over dirt (no black), tinted or not");
+        Png.Image bld = TextureAtlas.bleed(new Png.Image(2, 1, new int[] {0xFFFF0000, 0x00000000}));
+        check(bld.argb[1] == 0x00FF0000, "alpha bleeding copies neighbour colour, keeps alpha 0");
+
+        File bdir = new File("/tmp/mw_biome"); new File(bdir, "region").mkdirs();
+        {
+            List<BlockState> bp = Arrays.asList(BlockState.AIR, BlockState.parse("minecraft:grass_block[snowy=false]"));
+            short[] bi = new short[4096]; for (int i = 0; i < 256 * 2; i++) bi[i] = 1;
+            Nbt.NList bpal = new Nbt.NList();
+            for (BlockState b0 : bp) { Nbt.Compound e = new Nbt.Compound().set("Name", b0.name); if (!b0.props.isEmpty()) { Nbt.Compound pc = new Nbt.Compound(); b0.props.forEach(pc::put); e.set("Properties", pc); } bpal.add(e); }
+            long cells = 0; for (int qy = 0; qy < 4; qy++) for (int qz = 0; qz < 4; qz++) for (int qx = 0; qx < 4; qx++) if (qx < 2) cells |= 1L << (qy * 16 + qz * 4 + qx);
+            Nbt.Compound biomes = new Nbt.Compound().set("palette", new Nbt.NList(Arrays.asList("minecraft:plains", "minecraft:desert"))).set("data", new long[] {cells});
+            Nbt.Compound sec = new Nbt.Compound().set("Y", (byte) 0)
+                .set("block_states", new Nbt.Compound().set("palette", bpal).set("data", Anvil.pack(bi, 2, 4))).set("biomes", biomes);
+            Nbt.Compound ch = new Nbt.Compound().set("DataVersion", 3465).set("xPos", 0).set("zPos", 0).set("Status", "minecraft:full")
+                .set("sections", new Nbt.NList(Arrays.asList(sec))).set("block_entities", new Nbt.NList());
+            byte[][] cc = new byte[1024][]; cc[0] = Nbt.zlib(Nbt.write(ch, "", false));
+            Files.write(new File(bdir, "region/r.0.0.mca").toPath(), JavaWorldExporter.regionFile(cc));
+        }
+        int[] cm = new int[65536]; for (int y = 0; y < 256; y++) for (int x = 0; x < 256; x++) cm[y * 256 + x] = 0xFF000000 | (255 - x) << 16 | (255 - y) << 8;
+        TextureSet cts = new TextureSet(); cts.putRaw("colormap/grass", Png.encode(256, 256, cm)); cts.putRaw("colormap/foliage", Png.encode(256, 256, cm));
+        JavaWorld bw = new JavaWorld(new FileWorldSource(bdir), 0);
+        BiomeTint.Field fld = BiomeTint.build(bw, new Selection(0, 0, 0, 15, 4, 15), cts, 2);
+        int zr = 8 * 16;   // middle row: the blur window stays inside the chunk
+        int r4 = (fld.grass[zr + 4] >> 16) & 255, r14 = (fld.grass[zr + 14] >> 16) & 255, r8 = (fld.grass[zr + 8] >> 16) & 255, r6 = (fld.grass[zr + 6] >> 16) & 255, r10 = (fld.grass[zr + 10] >> 16) & 255;
+        check(r4 == 255 && Math.abs(r14 - 204) <= 1 && r8 > 205 && r8 < 250 && r6 >= r8 && r8 >= r10, "biome grass colour blends smoothly desert->plains (r4=" + r4 + " r6=" + r6 + " r8=" + r8 + " r10=" + r10 + " r14=" + r14 + ")");
+        check(BiomeTint.colours("badlands", null, null)[0] == 0x90814D && BiomeTint.colours("swamp", null, null)[2] == 0x617B64, "fixed biome colours (badlands grass, swamp water)");
+
         // auto floor: world is lowered so the lowest visible surface block sits at Y=0, nothing is cut
         ExportOptions of = new ExportOptions(); of.objAutoFloor = true;
         Selection fsel = new Selection(10, 40, 10, 50, 80, 50);

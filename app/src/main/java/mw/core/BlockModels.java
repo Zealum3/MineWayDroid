@@ -17,6 +17,7 @@ public final class BlockModels {
         public final float x0, y0, z0, x1, y1, z1;
         public final String[] tex;           // per face, entries may be null (=> colour fallback)
         public final boolean[] face = {true, true, true, true, true, true};
+        public float vOff = 0;               // texture row offset for side faces (wall torch)
         Box(float x0, float y0, float z0, float x1, float y1, float z1, String[] tex) {
             this.x0 = x0; this.y0 = y0; this.z0 = z0; this.x1 = x1; this.y1 = y1; this.z1 = z1; this.tex = tex;
         }
@@ -100,28 +101,21 @@ public final class BlockModels {
     }
 
     // ------------------------------------------------------------------ tints
-    static String GRASS = "91BD59", FOLIAGE = "77AB2F";   // null = no tint
-
-    /** Sets biome tint colours (hex RRGGBB or null for none) used for grass / foliage textures. */
-    public static synchronized void setTints(String grass, String foliage) {
-        if (!java.util.Objects.equals(grass, GRASS) || !java.util.Objects.equals(foliage, FOLIAGE)) { GRASS = grass; FOLIAGE = foliage; CACHE.clear(); }
-    }
-
-    private static String tw(String name, String hex) { return hex == null ? name : name + "#" + hex; }
-
+    // Tint markers resolved per block by the exporter: "#@G" grass, "#@F" foliage, "#@W" water (biome colours or a preset),
+    // "%@G" grass side (composited over dirt), "#=RRGGBB" fixed foliage colour (dropped when tinting is off).
     private static String tint(String name) {
         if (name == null) return null;
         switch (name) {
             case "grass_block_top": case "short_grass": case "grass": case "tall_grass_top": case "tall_grass_bottom":
-            case "fern": case "large_fern_top": case "large_fern_bottom": case "sugar_cane": return tw(name, GRASS);
-            case "grass_block_side": return GRASS == null ? name : name + "%" + GRASS;
-            case "vine": return tw(name, FOLIAGE);
+            case "fern": case "large_fern_top": case "large_fern_bottom": case "sugar_cane": return name + "#@G";
+            case "grass_block_side": return name + "%@G";
+            case "vine": return name + "#@F";
             case "lily_pad": return name + "#208030";
-            case "water_still": case "water_flow": return name + "#3F76E4";
-            case "birch_leaves": return FOLIAGE == null ? name : name + "#80A755";
-            case "spruce_leaves": return FOLIAGE == null ? name : name + "#619961";
-            case "mangrove_leaves": return FOLIAGE == null ? name : name + "#8DB127";
-            case "oak_leaves": case "jungle_leaves": case "acacia_leaves": case "dark_oak_leaves": return tw(name, FOLIAGE);
+            case "water_still": case "water_flow": return name + "#@W";
+            case "birch_leaves": return name + "#=80A755";
+            case "spruce_leaves": return name + "#=619961";
+            case "mangrove_leaves": return name + "#=8DB127";
+            case "oak_leaves": case "jungle_leaves": case "acacia_leaves": case "dark_oak_leaves": return name + "#@F";
             default: return name;
         }
     }
@@ -420,7 +414,7 @@ public final class BlockModels {
             if (n.contains("wall")) {
                 String fc = p(s, "facing").isEmpty() ? "north" : p(s, "facing");
                 float dx = fc.equals("east") ? -5 : fc.equals("west") ? 5 : 0, dz = fc.equals("south") ? -5 : fc.equals("north") ? 5 : 0;
-                box(m, 7 + dx, 3, 7 + dz, 9 + dx, 13, 9 + dz, tt);
+                box(m, 7 + dx, 3, 7 + dz, 9 + dx, 13, 9 + dz, tt).vOff = 3;    // keep the torch texture rows 6..16 on y 3..13
             } else box(m, 7, 0, 7, 9, 10, 9, tt);
             m.cutout = true;
             return m;

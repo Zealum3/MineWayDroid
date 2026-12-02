@@ -43,6 +43,26 @@ public final class ChunkData {
         return i < 0 || i >= sections.length ? null : sections[i];
     }
 
+    /** Biome name (without namespace) at local x,z and absolute y, or null if unknown (1.18+ chunks only). */
+    public String biomeAt(int x, int y, int z) {
+        Section s = section(Math.floorDiv(y, 16));
+        if (s == null || s.biomes == null) return null;
+        Nbt.NList pal = s.biomes.list("palette");
+        if (pal == null || pal.isEmpty()) return null;
+        String name = (String) pal.get(0);
+        long[] data = pal.size() > 1 ? s.biomes.longs("data") : null;
+        if (data != null) {
+            int bits = Math.max(1, 32 - Integer.numberOfLeadingZeros(pal.size() - 1));
+            int idx = ((Math.floorMod(y, 16) >> 2) << 4) | ((z >> 2) << 2) | (x >> 2);
+            int per = 64 / bits, w = idx / per;
+            if (w < data.length) {
+                int v = (int) ((data[w] >>> ((idx % per) * bits)) & ((1L << bits) - 1));
+                if (v < pal.size()) name = (String) pal.get(v);
+            }
+        }
+        return name.startsWith("minecraft:") ? name.substring(10) : name;
+    }
+
     public BlockState get(int x, int y, int z) {
         Section s = section(Math.floorDiv(y, 16));
         return s == null ? BlockState.AIR : s.get(x, Math.floorMod(y, 16), z);

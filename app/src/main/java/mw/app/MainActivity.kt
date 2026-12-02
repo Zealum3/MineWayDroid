@@ -442,7 +442,9 @@ class MainActivity : Activity(), MapView.Listener {
         val ver = atlasVersion()
         AlertDialog.Builder(this).setTitle(if (n > 0) "Текстуры: загружено $n" else "Текстуры для OBJ")
             .setItems(arrayOf(
-                if (ver != null) "Обновить атлас Mojang (сейчас $ver)" else "Скачать текстуры Minecraft (с серверов Mojang)",
+                if (ver == null) "Скачать текстуры Minecraft (с серверов Mojang)"
+                else if (!File(filesDir, "colormap_grass.png").exists()) "Обновить атлас $ver (добавит палитры биомов)"
+                else "Обновить атлас Mojang (сейчас $ver)",
                 "Выбрать ресурспак (.zip) или client.jar…",
                 "Убрать ресурспак (оставить ванильные)",
                 "Удалить все текстуры"
@@ -459,6 +461,7 @@ class MainActivity : Activity(), MapView.Listener {
                     else -> {
                         getSharedPreferences("mw", MODE_PRIVATE).edit().remove("tex_uri").apply()
                         atlasPng.delete(); atlasIdx.delete(); textures = null
+                        for (n in listOf("grass", "foliage")) File(filesDir, "colormap_$n.png").delete()
                     }
                 }
             }
@@ -468,7 +471,12 @@ class MainActivity : Activity(), MapView.Listener {
     private fun loadCache(): TextureSet? {
         if (!atlasPng.exists() || !atlasIdx.exists()) return null
         return try {
-            atlasPng.inputStream().buffered().use { p -> atlasIdx.inputStream().buffered().use { x -> TextureAtlas.load(p, x).textures } }
+            val ts = atlasPng.inputStream().buffered().use { p -> atlasIdx.inputStream().buffered().use { x -> TextureAtlas.load(p, x).textures } }
+            for (n in listOf("grass", "foliage")) {          // biome colour maps live next to the atlas
+                val f = File(filesDir, "colormap_$n.png")
+                if (f.exists()) ts.putRaw("colormap/$n", f.readBytes())
+            }
+            ts
         } catch (e: Exception) { null }
     }
 
@@ -486,6 +494,11 @@ class MainActivity : Activity(), MapView.Listener {
                 val pk = TextureAtlas.pack(r.textures, r.textures.names().toList(), null)
                 FileOutputStream(atlasPng).use { p -> FileOutputStream(atlasIdx).use { x -> TextureAtlas.save(pk, r.version, p, x) } }
                 File(filesDir, "vanilla_textures.zip").delete()
+                for (n in listOf("grass", "foliage")) {
+                    val f = File(filesDir, "colormap_$n.png")
+                    val b = r.textures.raw("colormap/$n")
+                    if (b != null) f.writeBytes(b) else f.delete()
+                }
                 version = r.version; count = pk.names.size
             } catch (e: Throwable) { err = e.message ?: e.toString() }
             runOnUiThread {
@@ -577,7 +590,7 @@ class MainActivity : Activity(), MapView.Listener {
         val tintLabel = TextView(this); tintLabel.text = "OBJ: окраска травы и листвы"; tintLabel.textSize = 12f
         col.addView(tintLabel)
         val tintGroup = RadioGroup(this)
-        val tintNames = arrayOf("Равнины", "Лес", "Джунгли", "Без окраски (как в текстуре)")
+        val tintNames = arrayOf("По биомам (плавно, как в игре)", "Равнины", "Лес", "Джунгли", "Без окраски (как в текстуре)")
         val tintButtons = ArrayList<RadioButton>()
         for ((i, tn) in tintNames.withIndex()) {
             val rb = RadioButton(this)
@@ -610,8 +623,9 @@ class MainActivity : Activity(), MapView.Listener {
                     it.objAtlas = atlasCb.isChecked
                     it.objAutoFloor = autoCheck.isChecked && floor.isChecked
                     val ti = tintButtons.indexOfFirst { b -> b.isChecked }.coerceAtLeast(0)
-                    it.grassTint = arrayOf("91BD59", "79C05A", "59C93C", null)[ti]
-                    it.foliageTint = arrayOf("77AB2F", "59AE30", "30BB0B", null)[ti]
+                    it.biomeTint = ti == 0
+                    it.grassTint = arrayOf("91BD59", "91BD59", "79C05A", "59C93C", null)[ti]
+                    it.foliageTint = arrayOf("77AB2F", "77AB2F", "59AE30", "30BB0B", null)[ti]
                 }
                 val i = Intent(Intent.ACTION_CREATE_DOCUMENT)
                 i.addCategory(Intent.CATEGORY_OPENABLE)

@@ -14,6 +14,8 @@ public final class TextureSet {
 
     public int size() { return raw.size(); }
     public boolean has(String name) { return raw.containsKey(name); }
+    /** Raw PNG bytes of a texture that was read from a zip (null for decoded atlas tiles). */
+    public byte[] raw(String name) { byte[] b = raw.get(name); return b == null || b.length == 0 ? null : b; }
     public java.util.Set<String> names() { return new java.util.TreeSet<>(raw.keySet()); }
     public void putRaw(String name, byte[] png) { raw.put(name, png); }
 
@@ -28,6 +30,14 @@ public final class TextureSet {
             while ((e = z.getNextEntry()) != null) {
                 String n = e.getName().replace('\\', '/');
                 if (e.isDirectory() || !n.endsWith(".png")) continue;
+                int ci = n.indexOf("textures/colormap/");
+                if (ci >= 0 && (ci == 0 || n.startsWith("assets/minecraft/")) && n.indexOf('/', ci + 18) < 0) {
+                    ByteArrayOutputStream cb = new ByteArrayOutputStream();
+                    byte[] ct = new byte[8192]; int ck;
+                    while ((ck = z.read(ct)) > 0) cb.write(ct, 0, ck);
+                    ts.raw.put("colormap/" + n.substring(ci + 18, n.length() - 4), cb.toByteArray());
+                    continue;
+                }
                 int i = n.indexOf("textures/block/"), skip = 15;
                 if (i < 0) { i = n.indexOf("textures/blocks/"); skip = 16; }
                 if (i < 0 || !(i == 0 || n.startsWith("assets/minecraft/"))) continue;

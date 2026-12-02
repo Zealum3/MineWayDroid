@@ -12,6 +12,8 @@ public final class ExportOptions {
     public boolean objCenter = false;        // centre the model on X/Z
     public boolean objAtlas = true;          // one atlas.png + 3 materials instead of one material per texture
     public boolean objAutoFloor = false;     // Blender floor = lowest visible surface (Mineways auto-depth), nothing is cut
+    public boolean biomeTint = true;         // smooth per-biome grass / foliage / water colours (needs colormaps, else the presets below)
+    public int biomeBlend = 2;               // blend radius in blocks (2 = the game's default 5x5)
     public String grassTint = "91BD59";      // hex RRGGBB, null = no tint
     public String foliageTint = "77AB2F";
 
